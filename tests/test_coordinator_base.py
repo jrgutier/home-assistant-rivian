@@ -1,6 +1,7 @@
 """Tests for base coordinator functionality."""
 
 from datetime import timedelta
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -386,6 +387,91 @@ class TestWallboxCoordinator:
         data = await coordinator._fetch_data()
 
         assert data == []
+
+    @staticmethod
+    def _coordinator(
+        hass: HomeAssistant, entry: ConfigEntry, **fetch: Any
+    ) -> WallboxCoordinator:
+        client = MagicMock()
+        client.get_registered_wallboxes = AsyncMock(**fetch)
+        return WallboxCoordinator(hass=hass, config_entry=entry, client=client)
+
+    async def test_retired_endpoint_yields_no_wallboxes(
+        self, hass: HomeAssistant, mock_config_entry: ConfigEntry
+    ) -> None:
+        """The 2026-12 404 HTML page surfaces as RivianApiException; setup must not fail."""
+        coordinator = self._coordinator(
+            hass,
+            mock_config_entry,
+            side_effect=RivianApiException(
+                "Rivian returned a response that is not valid JSON."
+            ),
+        )
+
+        assert await coordinator._async_update_data() == []
+
+    async def test_auth_error_does_not_fail_wallbox(
+        self, hass: HomeAssistant, mock_config_entry: ConfigEntry
+    ) -> None:
+        coordinator = self._coordinator(
+            hass, mock_config_entry, side_effect=RivianUnauthenticated("nope")
+        )
+
+        assert await coordinator._async_update_data() == []
+
+    async def test_non_200_yields_no_wallboxes(
+        self, hass: HomeAssistant, mock_config_entry: ConfigEntry
+    ) -> None:
+        coordinator = self._coordinator(
+            hass, mock_config_entry, return_value=_response({}, status=404)
+        )
+
+        assert await coordinator._async_update_data() == []
+
+    async def test_success_returns_wallboxes(
+        self, hass: HomeAssistant, mock_config_entry: ConfigEntry
+    ) -> None:
+        wallboxes = [{"wallboxId": "wallbox_123"}]
+        coordinator = self._coordinator(
+            hass,
+            mock_config_entry,
+            return_value=_response({"data": {"getRegisteredWallboxes": wallboxes}}),
+        )
+
+        assert await coordinator._async_update_data() == wallboxes
+
+    async def test_null_payload_yields_no_wallboxes(
+        self, hass: HomeAssistant, mock_config_entry: ConfigEntry
+    ) -> None:
+        coordinator = self._coordinator(
+            hass,
+            mock_config_entry,
+            return_value=_response({"data": {"getRegisteredWallboxes": None}}),
+        )
+
+        assert await coordinator._async_update_data() == []
+
+    async def test_failure_keeps_previous_wallboxes(
+        self, hass: HomeAssistant, mock_config_entry: ConfigEntry
+    ) -> None:
+        coordinator = self._coordinator(
+            hass, mock_config_entry, side_effect=aiohttp.ClientError("down")
+        )
+        coordinator.data = [{"wallboxId": "wallbox_123"}]
+
+        assert await coordinator._async_update_data() == [{"wallboxId": "wallbox_123"}]
+
+    async def test_first_refresh_does_not_raise_on_retired_endpoint(
+        self, hass: HomeAssistant, mock_config_entry: ConfigEntry
+    ) -> None:
+        coordinator = self._coordinator(
+            hass, mock_config_entry, side_effect=RivianApiException("404")
+        )
+
+        await coordinator.async_refresh()
+
+        assert coordinator.last_update_success
+        assert coordinator.data == []
 
 
 class TestCoordinatorGetMethod:
