@@ -1463,3 +1463,20 @@ class WallboxCoordinator(RivianDataUpdateCoordinator[list[dict[str, Any]]]):
 
     async def _fetch_data(self) -> ClientResponse:
         return await self.api.get_registered_wallboxes()
+
+    async def _async_update_data(self) -> list[dict[str, Any]]:
+        try:
+            resp = await self._fetch_data()
+            if resp.status == 200:
+                payload = await resp.json()
+                return (payload.get("data") or {}).get(self.key) or []
+            _LOGGER.debug("Wallbox query returned HTTP %s", resp.status)
+        except (
+            RivianApiException,
+            ClientError,
+            AttributeError,
+            TypeError,
+            ValueError,
+        ) as ex:
+            _LOGGER.debug("Wallbox query failed: %s", redact_text(str(ex)))
+        return self.data or []
